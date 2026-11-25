@@ -156,11 +156,18 @@ describe('AppController (e2e)', () => {
       livery: 'stripe',
       finish: 'metallic',
       number: 23,
+      skin: 'photo-border',
+      skinScale: 1.45,
+      skinMode: 'tint',
     };
     for (const input of [
       { ...custom, modelId: 'https://external.test/car.glb' },
       { ...custom, primaryColor: 'red' },
       { ...custom, finish: 'chrome' },
+      { ...custom, skin: 'invalid-vinyl' },
+      { ...custom, skin: null },
+      { ...custom, skinScale: 4 },
+      { ...custom, skinMode: 'unknown' },
       { ...custom, number: 100 },
       { ...custom, number: 1.5 },
       { ...custom, userId: (second.body as AuthBody).user.id },
@@ -814,6 +821,9 @@ describe('AppController (e2e)', () => {
       ...firstAppearance,
       modelId: 'prototype',
       livery: 'stripe',
+      skin: 'toxico4',
+      skinScale: 0.65,
+      skinMode: 'wrap',
     };
     await request(app.getHttpServer())
       .patch('/api/users/me/appearance')

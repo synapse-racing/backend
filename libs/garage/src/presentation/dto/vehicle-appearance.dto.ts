@@ -1,6 +1,18 @@
-import { ApiProperty } from '@nestjs/swagger';
-import { IsIn, IsInt, Matches, Max, Min } from 'class-validator';
-import type { VehicleAppearance } from '@synapse/domain';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import {
+  IsIn,
+  IsInt,
+  IsNumber,
+  Matches,
+  Max,
+  Min,
+  ValidateIf,
+} from 'class-validator';
+import {
+  vehicleSkinIds,
+  vehicleSkinModes,
+  type VehicleAppearance,
+} from '@synapse/domain';
 export class VehicleAppearanceDto implements VehicleAppearance {
   @ApiProperty({ enum: ['formula', 'gt', 'prototype'] })
   @IsIn(['formula', 'gt', 'prototype'])
@@ -25,6 +37,20 @@ export class VehicleAppearanceDto implements VehicleAppearance {
   @Min(1)
   @Max(99)
   number!: number;
+  @ApiPropertyOptional({ enum: [...vehicleSkinIds] })
+  @ValidateIf((_: VehicleAppearanceDto, value: unknown) => value !== undefined)
+  @IsIn(vehicleSkinIds)
+  skin?: VehicleAppearance['skin'];
+  @ApiPropertyOptional({ minimum: 0.5, maximum: 3, example: 1 })
+  @ValidateIf((_: VehicleAppearanceDto, value: unknown) => value !== undefined)
+  @IsNumber()
+  @Min(0.5)
+  @Max(3)
+  skinScale?: VehicleAppearance['skinScale'];
+  @ApiPropertyOptional({ enum: [...vehicleSkinModes] })
+  @ValidateIf((_: VehicleAppearanceDto, value: unknown) => value !== undefined)
+  @IsIn(vehicleSkinModes)
+  skinMode?: VehicleAppearance['skinMode'];
 }
 export class AppearanceProfileDto {
   @ApiProperty({ type: VehicleAppearanceDto })
