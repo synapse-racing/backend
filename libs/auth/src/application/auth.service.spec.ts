@@ -1,7 +1,7 @@
 import { UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
-import { PrismaService } from '@synapse/database';
+import { AuthStorage } from '@synapse/database';
 import { UsersService } from '@synapse/users';
 import { AuthService } from './auth.service';
 
@@ -13,7 +13,7 @@ describe('AuthService', () => {
     const service = new AuthService(
       {} as ConfigService,
       {} as JwtService,
-      {} as PrismaService,
+      {} as AuthStorage,
       usersService as unknown as UsersService,
     );
 

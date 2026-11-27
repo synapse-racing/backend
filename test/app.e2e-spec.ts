@@ -3,7 +3,12 @@ import { NestExpressApplication } from '@nestjs/platform-express';
 import request from 'supertest';
 import { AppModule } from '../apps/api/src/app.module';
 import { configureApp } from '@synapse/platform';
-import { PrismaService } from '@synapse/database';
+import { AuthStorage, PrismaService } from '@synapse/database';
+import { ConfigService } from '@nestjs/config';
+import { JwtService } from '@nestjs/jwt';
+import { DatabaseSync } from 'node:sqlite';
+import { AuthService } from '@synapse/auth';
+import { UsersService } from '@synapse/users';
 import { io, type Socket } from 'socket.io-client';
 import {
   defaultAppearance,
@@ -72,6 +77,13 @@ interface TrainingRunBody {
 describe('AppController (e2e)', () => {
   let app: NestExpressApplication;
   let prisma: PrismaService;
+  let authDb: DatabaseSync;
+
+  function activeSessions() {
+    return authDb
+      .prepare('SELECT count(*) AS total FROM sessions WHERE expiresAt > ?')
+      .get(Date.now())?.total;
+  }
 
   beforeEach(async () => {
     const moduleFixture: TestingModule = await Test.createTestingModule({
@@ -87,8 +99,11 @@ describe('AppController (e2e)', () => {
     await prisma.trainingCheckpoint.deleteMany();
     await prisma.generationMetric.deleteMany();
     await prisma.trainingRun.deleteMany();
+    await prisma.vehicleProfile.deleteMany();
     await prisma.refreshSession.deleteMany();
     await prisma.user.deleteMany();
+    authDb = new DatabaseSync(process.env.AUTH_SQLITE_PATH!);
+    authDb.exec('DELETE FROM sessions; DELETE FROM accounts');
   });
 
   it('/api/health (GET)', () => {
@@ -139,9 +154,8 @@ describe('AppController (e2e)', () => {
       .set('Authorization', token)
       .expect(200)
       .expect({ appearance: defaultAppearance, customized: false });
-    await prisma.user.update({
-      where: { id: account.user.id },
-      data: { appearance: { modelId: 'retired-model' } },
+    await prisma.vehicleProfile.create({
+      data: { id: account.user.id, appearance: { modelId: 'retired-model' } },
     });
     await request(server)
       .get(route)
@@ -196,8 +210,11 @@ describe('AppController (e2e)', () => {
       .expect(200)
       .expect({ appearance: defaultAppearance, customized: false });
     expect(
-      (await prisma.user.findUniqueOrThrow({ where: { id: account.user.id } }))
-        .appearance,
+      (
+        await prisma.vehicleProfile.findUniqueOrThrow({
+          where: { id: account.user.id },
+        })
+      ).appearance,
     ).toEqual(expected);
   });
 
@@ -226,6 +243,12 @@ describe('AppController (e2e)', () => {
     expect(registrationCookies[0]).toContain('HttpOnly');
     expect(registrationCookies[0]).toContain('SameSite=Lax');
     const originalCookie = registrationCookies[0].split(';')[0];
+    expect(await prisma.user.count()).toBe(0);
+    expect(await prisma.refreshSession.count()).toBe(0);
+    expect(activeSessions()).toBe(1);
+    const firstHash = authDb
+      .prepare('SELECT tokenHash FROM sessions')
+      .get()?.tokenHash;
 
     await request(server)
       .get('/api/auth/me')
@@ -241,6 +264,9 @@ describe('AppController (e2e)', () => {
       .post('/api/auth/refresh')
       .set('Cookie', originalCookie)
       .expect(200);
+    expect(
+      authDb.prepare('SELECT tokenHash FROM sessions').get()?.tokenHash,
+    ).not.toBe(firstHash);
     const rotatedCookie = (refresh.headers['set-cookie'] as string[])[0].split(
       ';',
     )[0];
@@ -254,6 +280,7 @@ describe('AppController (e2e)', () => {
       .post('/api/auth/logout')
       .set('Cookie', rotatedCookie)
       .expect(204);
+    expect(authDb.prepare('SELECT id FROM sessions').all()).toHaveLength(0);
 
     await request(server)
       .get('/api/auth/me')
@@ -268,6 +295,175 @@ describe('AppController (e2e)', () => {
       .post('/api/auth/refresh')
       .set('Cookie', rotatedCookie)
       .expect(401);
+  });
+
+  it('imports legacy auth and garage, preserves ownership, and does not restore deleted sessions', async () => {
+    const credentials = {
+      email: 'legacy@example.com',
+      username: 'legacy_driver',
+      password: 'secure-pass-123',
+    };
+    const registration = await request(app.getHttpServer())
+      .post('/api/auth/register')
+      .send(credentials)
+      .expect(201);
+    const {
+      user: { id },
+      accessToken,
+    } = registration.body as AuthBody;
+    const credential = authDb
+      .prepare('SELECT passwordHash FROM accounts WHERE id = ?')
+      .get(id);
+    const session = authDb
+      .prepare('SELECT * FROM sessions WHERE userId = ?')
+      .get(id);
+    const appearance = { ...defaultAppearance, number: 17 };
+    await prisma.user.create({
+      data: {
+        id,
+        email: credentials.email,
+        username: credentials.username,
+        passwordHash: credential?.passwordHash as string,
+        appearance,
+      },
+    });
+    await prisma.refreshSession.create({
+      data: {
+        id: session?.id as string,
+        userId: id,
+        tokenHash: session?.tokenHash as string,
+        expiresAt: new Date(session?.expiresAt as number),
+      },
+    });
+    const run = await prisma.trainingRun.create({
+      data: {
+        userId: id,
+        name: 'Legacy run',
+        seed: 42,
+        config: { populationSize: 24 },
+      },
+    });
+    const path = process.env.AUTH_SQLITE_PATH!;
+    process.env.AUTH_SQLITE_PATH = path + '.migration.sqlite';
+    const storage = new AuthStorage(prisma);
+    try {
+      await storage.onModuleInit();
+      const auth = new AuthService(
+        app.get(ConfigService),
+        app.get(JwtService),
+        storage,
+        new UsersService(prisma, storage),
+      );
+      const migrated = await auth.authenticateLocalAccessToken(accessToken);
+      expect(migrated.user.id).toBe(id);
+      expect(
+        (await auth.login(credentials.email, credentials.password)).user.id,
+      ).toBe(id);
+      expect(
+        (await prisma.vehicleProfile.findUniqueOrThrow({ where: { id } }))
+          .appearance,
+      ).toEqual(appearance);
+      expect(
+        (await prisma.trainingRun.findUniqueOrThrow({ where: { id: run.id } }))
+          .userId,
+      ).toBe(id);
+      storage.deleteSession(migrated.sessionId, id);
+      storage.onModuleDestroy();
+      await storage.onModuleInit();
+      expect(storage.findSession(migrated.sessionId)).toBeNull();
+    } finally {
+      storage.onModuleDestroy();
+      process.env.AUTH_SQLITE_PATH = path;
+    }
+  });
+
+  it('validates remotely through core with the service secret and rejects logged-out sessions', async () => {
+    await app.listen(0, '127.0.0.1');
+    const browser = request.agent(app.getHttpServer());
+    const registration = await browser
+      .post('/api/auth/register')
+      .send({
+        email: 'split@example.com',
+        username: 'split_driver',
+        password: 'secure-pass-123',
+      })
+      .expect(201);
+    const { user, accessToken } = registration.body as AuthBody;
+    await browser
+      .get('/api/auth/internal/session')
+      .set('Authorization', 'Bearer ' + accessToken)
+      .expect(403);
+    const remote = new AuthService(
+      new ConfigService({
+        AUTH_CORE_URL: await app.getUrl(),
+        AUTH_INTERNAL_SECRET: process.env.AUTH_INTERNAL_SECRET,
+      }),
+      app.get(JwtService),
+      new AuthStorage(prisma),
+      app.get(UsersService),
+    );
+    await expect(
+      remote.authenticateAccessToken(accessToken),
+    ).resolves.toMatchObject({
+      user: { id: user.id, username: user.username },
+    });
+    await browser.post('/api/auth/logout').expect(204);
+    await expect(remote.authenticateAccessToken(accessToken)).rejects.toThrow(
+      'Authentication required',
+    );
+  });
+
+  it('authenticates Socket.IO through the standalone multiplayer app and disconnects on logout', async () => {
+    await app.listen(0, '127.0.0.1');
+    const browser = request.agent(app.getHttpServer());
+    const response = await browser
+      .post('/api/auth/register')
+      .send({
+        email: 'split-socket@example.com',
+        username: 'split_socket_driver',
+        password: 'secure-pass-123',
+      })
+      .expect(201);
+    const { user, accessToken } = response.body as AuthBody;
+    const savedCoreUrl = process.env.AUTH_CORE_URL;
+    let multiplayer: NestExpressApplication | undefined;
+    let socket: Socket | undefined;
+    try {
+      process.env.AUTH_CORE_URL = await app.getUrl();
+      const { AppModule: MultiplayerApp } = jest.requireActual<
+        typeof import('../apps/multiplayer/src/app.module')
+      >('../apps/multiplayer/src/app.module');
+      const moduleFixture = await Test.createTestingModule({
+        imports: [MultiplayerApp],
+      }).compile();
+      multiplayer = moduleFixture.createNestApplication<NestExpressApplication>(
+        { bodyParser: false },
+      );
+      configureApp(multiplayer);
+      await multiplayer.listen(0, '127.0.0.1');
+      socket = io((await multiplayer.getUrl()) + '/multiplayer', {
+        auth: { token: accessToken },
+        transports: ['websocket'],
+        autoConnect: false,
+        reconnection: false,
+      });
+      const ready = new Promise<{ userId: string }>((resolve, reject) => {
+        socket!.once('connection:ready', resolve);
+        socket!.once('connect_error', reject);
+        socket!.once('server:error', reject);
+        socket!.connect();
+      });
+      await expect(ready).resolves.toEqual({ userId: user.id });
+      const gone = new Promise<string>((resolve) =>
+        socket!.once('disconnect', resolve),
+      );
+      await browser.post('/api/auth/logout').expect(204);
+      await expect(gone).resolves.toBe('io server disconnect');
+    } finally {
+      socket?.disconnect();
+      await multiplayer?.close();
+      process.env.AUTH_CORE_URL = savedCoreUrl ?? '';
+    }
   });
 
   it('rejects duplicate accounts and invalid credentials', async () => {
@@ -343,11 +539,7 @@ describe('AppController (e2e)', () => {
     expect(attempts.map((response) => response.status).sort()).toEqual([
       200, 200,
     ]);
-    expect(
-      await prisma.refreshSession.count({
-        where: { revokedAt: null, expiresAt: { gt: new Date() } },
-      }),
-    ).toBe(3);
+    expect(activeSessions()).toBe(3);
   });
 
   it('isolates sessions and login limits for different accounts on the same IP', async () => {
@@ -400,11 +592,7 @@ describe('AppController (e2e)', () => {
       .send({ email: second.email, password: second.password })
       .expect(200);
     await firstBrowser.post('/api/auth/refresh').expect(200);
-    expect(
-      await prisma.refreshSession.count({
-        where: { revokedAt: null, expiresAt: { gt: new Date() } },
-      }),
-    ).toBe(2);
+    expect(activeSessions()).toBe(2);
   });
 
   it('allows login after the previous session expires', async () => {
@@ -418,9 +606,7 @@ describe('AppController (e2e)', () => {
       .post('/api/auth/register')
       .send(credentials)
       .expect(201);
-    await prisma.refreshSession.updateMany({
-      data: { expiresAt: new Date(0) },
-    });
+    authDb.exec('UPDATE sessions SET expiresAt = 0');
     await request(server)
       .post('/api/auth/login')
       .send({ email: credentials.email, password: credentials.password })
@@ -585,9 +771,7 @@ describe('AppController (e2e)', () => {
       request(server).post('/api/auth/refresh').set('Cookie', cookie),
     ]);
     expect(results.map((result) => result.status).sort()).toEqual([200, 401]);
-    expect(
-      await prisma.refreshSession.count({ where: { revokedAt: null } }),
-    ).toBe(1);
+    expect(activeSessions()).toBe(1);
   });
 
   it('keeps generation and best fitness when checkpoints arrive concurrently', async () => {
@@ -1175,6 +1359,7 @@ describe('AppController (e2e)', () => {
   });
 
   afterEach(async () => {
-    await app.close();
+    authDb?.close();
+    await app?.close();
   });
 });

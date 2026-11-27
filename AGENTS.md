@@ -8,22 +8,22 @@ API NestJS para autenticación, apariencia de vehículos, persistencia NEAT y ca
 - Referencias actuales: código, prisma/schema.prisma, package.json, README.md y DEPLOYMENT.md. docs/archive/ solo conserva decisiones históricas.
 - Repositorio complementario habitual: ../synapse-frontend. Comprueba su disponibilidad.
 - Node.js 24, pnpm según packageManager y pnpm-lock.yaml. No añadas lockfiles de otros gestores.
-- Base de datos actual: MongoDB con replica set, Prisma 6. No SQLite ni PostgreSQL. Las migraciones SQLite archivadas no se ejecutan.
+- Persistencia activa: SQLite para cuentas y sesiones. MongoDB con replica set y Prisma 6 guarda los vehículos y el entrenamiento. Las migraciones de la antigua versión completa en SQLite están archivadas.
 
 ## Mapa del código
 
 Monorepo pnpm: `apps/` (servicios desplegables) y `libs/` (código compartido por todos). El paquete raíz solo orquesta scripts.
 
 - apps/api: monolito completo (REST + Socket.IO) en el puerto 3000. Conserva el determinismo del comportamiento.
-- apps/core-api: servicio REST sin estado (auth, usuarios, garaje, entrenamiento) en 3001.
+- apps/core-api: servicio REST (auth, garaje y entrenamiento) con el archivo SQLite persistente en 3001.
 - apps/multiplayer: servicio con estado Socket.IO (salas, carreras) en 3002.
 - libs/platform: arranque común (app.setup, health, validación de entorno) y el bus de eventos Redis en libs/platform/src/bus.ts.
-- libs/database: PrismaService (reintentos transaccionales) y DatabaseModule.
+- libs/database: PrismaService para MongoDB, AuthStorage para SQLite y DatabaseModule.
 - libs/domain: dominio compartido de simulación: física, sensores, circuitos, checkpoints, apariencia y evaluación de genomas. Contrato de paridad con el frontend.
 - libs/auth, libs/users, libs/training, libs/garage: módulos REST (controladores, DTO, servicios).
 - libs/rooms: salas en memoria, gateway Socket.IO y autorización de acciones.
 - prisma/schema.prisma: esquema vigente; docs/mongodb-examples.json: ejemplos de datos.
-- test: E2E aislados con MongoDB temporal. Pruebas unitarias junto al código como *.spec.ts.
+- test: E2E aislados con MongoDB temporal y un archivo SQLite temporal. Pruebas unitarias junto al código como *.spec.ts.
 - deploy/pterodactyl, Dockerfile con ARG APP, docker-entrypoint.sh, docker/healthcheck.js y compose*.yaml: despliegue por app. compose.prod.yaml para el monolito y compose.dist.yaml para el modo distribuido.
 
 ## Reglas de implementación

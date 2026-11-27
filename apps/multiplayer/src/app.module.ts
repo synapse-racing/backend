@@ -7,7 +7,7 @@ import {
   AppController,
   AppService,
   httpLoggerOptions,
-  validateEnvironment,
+  validateMultiplayerEnvironment,
 } from '@synapse/platform';
 import { DatabaseModule } from '@synapse/database';
 import { MultiplayerModule } from '@synapse/rooms';
@@ -17,7 +17,7 @@ import { MultiplayerModule } from '@synapse/rooms';
     ConfigModule.forRoot({
       cache: true,
       isGlobal: true,
-      validate: validateEnvironment,
+      validate: validateMultiplayerEnvironment,
     }),
     LoggerModule.forRootAsync({
       inject: [ConfigService],

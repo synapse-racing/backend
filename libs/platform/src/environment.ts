@@ -128,6 +128,38 @@ export function validateEnvironment(
     );
   }
 
+  const internalSecret = config.AUTH_INTERNAL_SECRET;
+  if (internalSecret !== undefined && internalSecret !== '') {
+    const secret = requireSecret(config, 'AUTH_INTERNAL_SECRET');
+    if (
+      secret === accessSecret ||
+      secret === refreshSecret ||
+      exampleSecrets.has(secret)
+    ) {
+      throw new Error('AUTH_INTERNAL_SECRET must differ from the JWT secrets');
+    }
+  }
+  if (config.AUTH_CORE_URL) {
+    requireSecret(config, 'AUTH_INTERNAL_SECRET');
+    const core = new URL(requireUrl(config, 'AUTH_CORE_URL'));
+    const internalHttp =
+      nodeEnvironment !== 'production' &&
+      ['localhost', '127.0.0.1'].includes(core.hostname);
+    if (
+      core.username ||
+      core.password ||
+      core.pathname !== '/' ||
+      core.search ||
+      core.hash ||
+      (core.protocol !== 'https:' &&
+        !(core.protocol === 'http:' && internalHttp))
+    ) {
+      throw new Error(
+        'AUTH_CORE_URL must be a trusted origin for the core API',
+      );
+    }
+  }
+
   return {
     ...config,
     NODE_ENV: nodeEnvironment,
@@ -152,4 +184,24 @@ export function validateEnvironment(
       30,
     ),
   };
+}
+
+export function validateMultiplayerEnvironment(
+  config: Record<string, unknown>,
+): Record<string, unknown> {
+  if (!config.AUTH_CORE_URL)
+    throw new Error(
+      'AUTH_CORE_URL is required for the standalone multiplayer service',
+    );
+  return validateEnvironment(config);
+}
+
+export function validateLocalAuthEnvironment(
+  config: Record<string, unknown>,
+): Record<string, unknown> {
+  if (config.AUTH_CORE_URL)
+    throw new Error(
+      'AUTH_CORE_URL is only valid on the standalone multiplayer service',
+    );
+  return validateEnvironment(config);
 }

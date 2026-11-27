@@ -1,9 +1,13 @@
-import { Injectable, UnauthorizedException } from '@nestjs/common';
+import {
+  Injectable,
+  ServiceUnavailableException,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import * as argon2 from 'argon2';
 import { randomUUID } from 'node:crypto';
-import { PrismaService } from '@synapse/database';
+import { AuthStorage } from '@synapse/database';
 import { PublicUser, UsersService } from '@synapse/users';
 import { BUS_EVENTS, synapseBus } from '@synapse/platform';
 import {
@@ -20,7 +24,7 @@ export class AuthService {
   constructor(
     private readonly configService: ConfigService,
     private readonly jwtService: JwtService,
-    private readonly prisma: PrismaService,
+    private readonly storage: AuthStorage,
     private readonly usersService: UsersService,
   ) {}
 
@@ -29,7 +33,7 @@ export class AuthService {
     username: string;
     password: string;
   }): Promise<SessionResult> {
-    const user = await this.usersService.create({
+    const user = this.usersService.create({
       email: input.email.trim().toLowerCase(),
       username: input.username,
       passwordHash: await argon2.hash(input.password, {
@@ -41,7 +45,7 @@ export class AuthService {
   }
 
   async login(email: string, password: string): Promise<SessionResult> {
-    const user = await this.usersService.findByEmailWithPassword(
+    const user = this.usersService.findByEmailWithPassword(
       email.trim().toLowerCase(),
     );
     const matches = await argon2.verify(
@@ -61,16 +65,11 @@ export class AuthService {
     }
 
     const payload = await this.verifyRefreshToken(refreshToken);
-    const session = await this.prisma.refreshSession.findUnique({
-      where: { id: payload.sid },
-      include: { user: true },
-    });
+    const session = this.storage.findSession(payload.sid);
 
     if (
       !session ||
       session.userId !== payload.sub ||
-      session.revokedAt ||
-      session.expiresAt <= new Date() ||
       !(await argon2.verify(session.tokenHash, refreshToken))
     ) {
       throw new UnauthorizedException('Invalid session');
@@ -82,43 +81,71 @@ export class AuthService {
   async authenticateAccessToken(
     token: string,
   ): Promise<{ user: PublicUser; sessionId: string }> {
-    const payload = await this.jwtService
-      .verifyAsync<AccessTokenPayload>(token, {
-        secret: this.configService.getOrThrow<string>('JWT_ACCESS_SECRET'),
-        algorithms: ['HS256'],
-      })
-      .catch(() => null);
+    const coreUrl = this.configService.get<string>('AUTH_CORE_URL');
+    if (!coreUrl) return this.authenticateLocalAccessToken(token);
+    const expected = await this.verifyAccessToken(token);
+    const secret = this.configService.getOrThrow<string>(
+      'AUTH_INTERNAL_SECRET',
+    );
+    const response = await fetch(
+      new URL('/api/auth/internal/session', coreUrl),
+      {
+        method: 'GET',
+        headers: {
+          Authorization: 'Bearer ' + token,
+          'X-Synapse-Auth-Key': secret,
+        },
+        redirect: 'error',
+        signal: AbortSignal.timeout(3000),
+      },
+    ).catch(() => null);
+    if (response?.status === 401)
+      throw new UnauthorizedException('Authentication required');
+    if (!response?.ok)
+      throw new ServiceUnavailableException(
+        'Authentication service is unavailable',
+      );
+    const result = (await response.json().catch(() => null)) as {
+      user?: PublicUser;
+      sessionId?: string;
+    } | null;
     if (
-      payload?.type !== 'access' ||
-      typeof payload.sub !== 'string' ||
-      typeof payload.sid !== 'string' ||
-      !payload.sub ||
-      !payload.sid
+      result?.user?.id !== expected.sub ||
+      result.sessionId !== expected.sid ||
+      typeof result.user.email !== 'string' ||
+      typeof result.user.username !== 'string' ||
+      !Number.isFinite(Date.parse(String(result.user.createdAt))) ||
+      !Number.isFinite(Date.parse(String(result.user.updatedAt)))
     ) {
+      throw new ServiceUnavailableException(
+        'Authentication service is unavailable',
+      );
+    }
+    return {
+      user: {
+        id: result.user.id,
+        email: result.user.email,
+        username: result.user.username,
+        createdAt: new Date(result.user.createdAt),
+        updatedAt: new Date(result.user.updatedAt),
+      },
+      sessionId: result.sessionId,
+    };
+  }
+
+  async authenticateLocalAccessToken(
+    token: string,
+  ): Promise<{ user: PublicUser; sessionId: string }> {
+    const payload = await this.verifyAccessToken(token);
+    const session = this.storage.findSession(payload.sid);
+    if (!session || session.userId !== payload.sub) {
       throw new UnauthorizedException('Authentication required');
     }
-    const session = await this.prisma.refreshSession.findFirst({
-      where: {
-        id: payload.sid,
-        userId: payload.sub,
-        revokedAt: null,
-        expiresAt: { gt: new Date() },
-      },
-      select: {
-        user: {
-          select: {
-            id: true,
-            email: true,
-            username: true,
-            createdAt: true,
-            updatedAt: true,
-          },
-        },
-      },
-    });
-    if (!session?.user)
-      throw new UnauthorizedException('Authentication required');
-    return { user: session.user, sessionId: payload.sid };
+    const { id, email, username, createdAt, updatedAt } = session.user;
+    return {
+      user: { id, email, username, createdAt, updatedAt },
+      sessionId: payload.sid,
+    };
   }
 
   async logout(refreshToken: string | undefined): Promise<void> {
@@ -127,11 +154,7 @@ export class AuthService {
       () => null,
     );
     if (!payload) return;
-    const revoked = await this.prisma.refreshSession.updateMany({
-      where: { id: payload.sid, userId: payload.sub, revokedAt: null },
-      data: { revokedAt: new Date() },
-    });
-    if (revoked.count > 0) {
+    if (this.storage.deleteSession(payload.sid, payload.sub)) {
       synapseBus.publish(BUS_EVENTS.sessionLogout, {
         userId: payload.sub,
         sessionId: payload.sid,
@@ -185,31 +208,43 @@ export class AuthService {
       type: argon2.argon2id,
     });
     if (previousSession) {
-      const rotated = await this.prisma.refreshSession.updateMany({
-        where: {
-          id: sessionId,
-          userId: user.id,
-          tokenHash: previousSession.tokenHash,
-          revokedAt: null,
-          expiresAt: { gt: new Date() },
-        },
-        data: { tokenHash, expiresAt },
-      });
-      if (rotated.count !== 1)
-        throw new UnauthorizedException('Invalid session');
+      const rotated = this.storage.rotateSession(
+        sessionId,
+        user.id,
+        previousSession.tokenHash,
+        tokenHash,
+        expiresAt,
+      );
+      if (!rotated) throw new UnauthorizedException('Invalid session');
     } else {
-      await this.prisma.refreshSession.create({
-        data: {
-          id: sessionId,
-          userId: user.id,
-          tokenHash,
-          expiresAt,
-          revokedAt: null,
-        },
+      this.storage.createSession({
+        id: sessionId,
+        userId: user.id,
+        tokenHash,
+        expiresAt,
       });
     }
 
     return { accessToken, refreshToken, user: publicUser };
+  }
+
+  private async verifyAccessToken(token: string): Promise<AccessTokenPayload> {
+    const payload = await this.jwtService
+      .verifyAsync<AccessTokenPayload>(token, {
+        secret: this.configService.getOrThrow<string>('JWT_ACCESS_SECRET'),
+        algorithms: ['HS256'],
+      })
+      .catch(() => null);
+    if (
+      payload?.type !== 'access' ||
+      typeof payload.sub !== 'string' ||
+      typeof payload.sid !== 'string' ||
+      !payload.sub ||
+      !payload.sid
+    ) {
+      throw new UnauthorizedException('Authentication required');
+    }
+    return payload;
   }
 
   private async verifyRefreshToken(

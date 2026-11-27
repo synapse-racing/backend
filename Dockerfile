@@ -59,6 +59,8 @@ RUN set -eu; \
         ;; \
     esac
 
+RUN install -d -m 0700 -o node -g node /app/data
+ENV AUTH_SQLITE_PATH=/app/data/auth.sqlite
 USER node
 
 HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=5 \

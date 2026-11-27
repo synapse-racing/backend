@@ -1,64 +1,40 @@
-import {
-  BadRequestException,
-  ConflictException,
-  Injectable,
-  NotFoundException,
-} from '@nestjs/common';
+import { BadRequestException, Injectable } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import {
   defaultAppearance,
   parseAppearance,
   type AppearanceProfile,
   type VehicleAppearance,
 } from '@synapse/domain';
-import { Prisma, User } from '@prisma/client';
-import { PrismaService } from '@synapse/database';
+import {
+  AuthStorage,
+  type AuthAccount,
+  PrismaService,
+} from '@synapse/database';
 
-export type PublicUser = Pick<
-  User,
-  'id' | 'email' | 'username' | 'createdAt' | 'updatedAt'
->;
-
-const publicUserSelect = {
-  id: true,
-  email: true,
-  username: true,
-  createdAt: true,
-  updatedAt: true,
-} satisfies Prisma.UserSelect;
+export type PublicUser = Omit<AuthAccount, 'passwordHash'>;
 
 @Injectable()
 export class UsersService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly auth: AuthStorage,
+  ) {}
 
-  async create(input: {
-    email: string;
-    username: string;
-    passwordHash: string;
-  }): Promise<PublicUser> {
-    try {
-      return await this.prisma.user.create({
-        data: input,
-        select: publicUserSelect,
-      });
-    } catch (error) {
-      if (
-        error instanceof Prisma.PrismaClientKnownRequestError &&
-        error.code === 'P2002'
-      ) {
-        throw new ConflictException('Email or username is already in use');
-      }
-
-      throw error;
-    }
+  create(
+    input: Pick<AuthAccount, 'email' | 'username' | 'passwordHash'>,
+  ): PublicUser {
+    const { id, email, username, createdAt, updatedAt } =
+      this.auth.createAccount(input);
+    return { id, email, username, createdAt, updatedAt };
   }
 
   async getAppearance(id: string): Promise<AppearanceProfile> {
-    const user = await this.prisma.user.findUnique({
+    const user = await this.prisma.vehicleProfile.findUnique({
       where: { id },
       select: { appearance: true },
     });
-    if (!user) throw new NotFoundException('User not found');
-    const appearance = parseAppearance(user.appearance);
+    const appearance = parseAppearance(user?.appearance);
     return {
       appearance: appearance ?? { ...defaultAppearance },
       customized: appearance !== null,
@@ -72,39 +48,48 @@ export class UsersService {
     const appearance = parseAppearance(input);
     if (!appearance)
       throw new BadRequestException('Invalid vehicle appearance');
-    await this.prisma.user.update({
-      where: { id },
-      data: { appearance: { ...appearance } },
-      select: { id: true },
-    });
+    try {
+      await this.prisma.vehicleProfile.upsert({
+        where: { id },
+        create: { id, appearance: { ...appearance } },
+        update: { appearance: { ...appearance } },
+        select: { id: true },
+      });
+    } catch (error) {
+      // A concurrent first save can insert the profile before this upsert.
+      if (
+        !(error instanceof Prisma.PrismaClientKnownRequestError) ||
+        error.code !== 'P2002'
+      )
+        throw error;
+      await this.prisma.vehicleProfile.update({
+        where: { id },
+        data: { appearance: { ...appearance } },
+        select: { id: true },
+      });
+    }
     return { appearance, customized: true };
   }
 
   async getAppearances(
     ids: string[],
   ): Promise<ReadonlyMap<string, VehicleAppearance>> {
-    const users = await this.prisma.user.findMany({
+    const profiles = await this.prisma.vehicleProfile.findMany({
       where: { id: { in: ids } },
       select: { id: true, appearance: true },
     });
-    if (users.length !== new Set(ids).size)
-      throw new NotFoundException('A player no longer exists');
+    const byId = new Map(
+      profiles.map((profile) => [profile.id, profile.appearance]),
+    );
     return new Map(
-      users.map((user) => [
-        user.id,
-        parseAppearance(user.appearance) ?? { ...defaultAppearance },
+      ids.map((id) => [
+        id,
+        parseAppearance(byId.get(id)) ?? { ...defaultAppearance },
       ]),
     );
   }
 
-  findByEmailWithPassword(email: string): Promise<User | null> {
-    return this.prisma.user.findUnique({ where: { email } });
-  }
-
-  findPublicById(id: string): Promise<PublicUser | null> {
-    return this.prisma.user.findUnique({
-      where: { id },
-      select: publicUserSelect,
-    });
+  findByEmailWithPassword(email: string): AuthAccount | null {
+    return this.auth.findAccountByEmail(email);
   }
 }

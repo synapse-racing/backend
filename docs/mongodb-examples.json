@@ -1,26 +1,14 @@
 {
-  "users": {
+  "vehicle_profiles": {
     "_id": "0b95fb02-4461-4622-a136-2d972c6dccc5",
-    "email": "piloto18@example.com",
-    "username": "Piloto18",
-    "passwordHash": "$argon2id$v=19$m=65536,p=4,t=3$7J1ex6KBperj5ardwSOLyw$lewaCnCJ27lD756dElTgdYN7iYidAh38+j3vWZRzTuw",
-    "createdAt": {
-      "$date": "2026-10-17T20:00:00.000Z"
-    },
-    "updatedAt": {
-      "$date": "2026-10-17T20:00:00.000Z"
-    }
-  },
-  "refresh_sessions": {
-    "_id": "32844cd8-0c84-4c56-a4b2-dc6415a8f512",
-    "userId": "0b95fb02-4461-4622-a136-2d972c6dccc5",
-    "tokenHash": "$argon2id$v=19$m=65536,p=4,t=3$mCyqmnd13NJaqWg0BSkYTQ$LPUpnDwInj6SMDBlt2ZaEjc08h+S+OdXJPLZFX9n7eM",
-    "expiresAt": {
-      "$date": "2026-11-16T20:00:00.000Z"
-    },
-    "revokedAt": null,
-    "createdAt": {
-      "$date": "2026-10-17T20:00:00.000Z"
+    "appearance": {
+      "modelId": "formula",
+      "primaryColor": "#ff692f",
+      "secondaryColor": "#f4ead3",
+      "rimColor": "#d7dce0",
+      "finish": "satin",
+      "livery": "solid",
+      "number": 7
     }
   },
   "training_runs": {
@@ -30,7 +18,7 @@
     "status": "PAUSED",
     "seed": 42170,
     "currentGeneration": 1,
-    "bestFitness": 1250.0,
+    "bestFitness": 1250,
     "config": {
       "simulationVersion": "race-sim-v1",
       "populationSize": 2,
@@ -608,8 +596,8 @@
     "_id": "2ed15a81-33b9-436c-88e7-c06184b8a86c",
     "trainingRunId": "bab76401-41e5-4537-a027-8e86641cf52d",
     "generation": 1,
-    "bestFitness": 1250.0,
-    "averageFitness": 835.0,
+    "bestFitness": 1250,
+    "averageFitness": 835,
     "speciesCount": 1,
     "durationMs": 18000,
     "createdAt": {

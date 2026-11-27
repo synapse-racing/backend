@@ -2,6 +2,9 @@ import {
   Body,
   Controller,
   Get,
+  Headers,
+  ForbiddenException,
+  UnauthorizedException,
   HttpCode,
   HttpStatus,
   Post,
@@ -16,11 +19,12 @@ import {
   ApiCreatedResponse,
   ApiOkResponse,
   ApiOperation,
+  ApiExcludeEndpoint,
   ApiTags,
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
-import { Throttle } from '@nestjs/throttler';
-import { createHash } from 'node:crypto';
+import { SkipThrottle, Throttle } from '@nestjs/throttler';
+import { createHash, timingSafeEqual } from 'node:crypto';
 import type { Request, Response } from 'express';
 import { AuthService } from '../application/auth.service';
 import { AuthResponse, SessionResult } from '../domain/auth.types';
@@ -105,6 +109,30 @@ export class AuthController {
   ): Promise<void> {
     await this.authService.logout(this.readRefreshCookie(request));
     response.clearCookie(refreshCookieName, this.cookieOptions());
+  }
+
+  @Get('internal/session')
+  @SkipThrottle({ default: true, network: true })
+  @ApiExcludeEndpoint()
+  async internalSession(
+    @Headers('x-synapse-auth-key') supplied?: string,
+    @Headers('authorization') authorization?: string,
+  ) {
+    const expected = this.configService.get<string>('AUTH_INTERNAL_SECRET');
+    if (
+      !expected ||
+      !supplied ||
+      !timingSafeEqual(
+        createHash('sha256').update(expected).digest(),
+        createHash('sha256').update(supplied).digest(),
+      )
+    ) {
+      throw new ForbiddenException('Forbidden');
+    }
+    const [scheme, token] = authorization?.split(' ') ?? [];
+    if (scheme !== 'Bearer' || !token)
+      throw new UnauthorizedException('Authentication required');
+    return this.authService.authenticateLocalAccessToken(token);
   }
 
   @Get('me')

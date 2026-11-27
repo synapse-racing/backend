@@ -7,7 +7,7 @@ import {
   AppController,
   AppService,
   httpLoggerOptions,
-  validateEnvironment,
+  validateLocalAuthEnvironment,
 } from '@synapse/platform';
 import { DatabaseModule } from '@synapse/database';
 import { AuthModule } from '@synapse/auth';
@@ -19,7 +19,7 @@ import { GarageModule } from '@synapse/garage';
     ConfigModule.forRoot({
       cache: true,
       isGlobal: true,
-      validate: validateEnvironment,
+      validate: validateLocalAuthEnvironment,
     }),
     LoggerModule.forRootAsync({
       inject: [ConfigService],

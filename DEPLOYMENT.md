@@ -1,6 +1,16 @@
-# Despliegue con MongoDB
+# Despliegue con MongoDB y SQLite
 
-El backend requiere MongoDB con replica set para guardar checkpoint, metrica y resumen en una transaccion y rotar sesiones de forma consistente. La migracion empieza con una base vacia; no importa SQLite.
+MongoDB usa un replica set para guardar checkpoints, métricas y resúmenes en una transacción. SQLite guarda las cuentas y las sesiones de autenticación en el servidor principal.
+
+## Traspaso de autenticación de MongoDB a SQLite
+
+1. Haz un respaldo verificable de MongoDB y detén la API anterior y el multijugador antes del traspaso. Conserva los mismos secretos JWT para mantener las sesiones activas.
+2. Configura `AUTH_SQLITE_PATH=/home/container/data/auth.sqlite` en el servidor principal de Pterodactyl. En Docker Compose el archivo está en un volumen en `/app/data`. Usa un archivo dedicado y una sola instancia escritora de la API.
+3. En modo distribuido, usa un `AUTH_INTERNAL_SECRET` aleatorio de al menos 32 caracteres, distinto de los secretos JWT, e idéntico en ambos backends. Solo en multijugador define `AUTH_CORE_URL` con el origen HTTPS que enruta `/api/` al servidor principal. Conserva `REDIS_URL` en ambos.
+4. Sincroniza el esquema de MongoDB con `prisma db push` contra el destino ya verificado e inicia primero el servidor principal. La importación inicial conserva los IDs y hashes, copia las sesiones vigentes y guarda las apariencias en `vehicle_profiles`. SQLite registra la importación en una transacción. Un reinicio reutiliza el archivo y no revive sesiones cerradas.
+5. Comprueba login, garaje y entrenamientos con una cuenta migrada. Inicia multijugador y comprueba el ingreso y cierre de una sesión. Hasta validar el corte, mantén la ventana de mantenimiento. Respalda también SQLite con una copia consistente o con la API de respaldo de SQLite, guardada con los mismos controles de acceso que MongoDB.
+
+Las colecciones MongoDB `users` y `refresh_sessions` sirven como origen de migración y respaldo temporal. Tras verificar el corte y el respaldo, el operador puede retirar esos documentos antiguos en una ventana controlada. Conserva `vehicle_profiles` y las colecciones de entrenamiento. Si debes volver a la versión anterior tras reabrir las escrituras, recupera o reconcilia también las cuentas nuevas y los cambios en el garaje; los datos de origen representan el estado anterior al corte.
 
 ## Variables
 

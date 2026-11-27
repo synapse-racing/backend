@@ -54,6 +54,7 @@ services:
       NODE_ENV: production
       SWAGGER_ENABLED: ${SWAGGER_ENABLED:-false}
       PORT: 3001
+      AUTH_INTERNAL_SECRET: ${AUTH_INTERNAL_SECRET:?AUTH_INTERNAL_SECRET is required}
       FRONTEND_URL: ${PUBLIC_APP_URL:?PUBLIC_APP_URL is required}
       TRUST_PROXY: ${TRUST_PROXY:-}
       DATABASE_URL: mongodb://mongo:27017/${MONGO_DB:-synapse}?replicaSet=rs0
@@ -62,6 +63,8 @@ services:
       JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:?JWT_REFRESH_SECRET is required}
       JWT_ACCESS_TTL_SECONDS: 900
       JWT_REFRESH_TTL_DAYS: 30
+    volumes:
+      - auth_dist_data:/app/data
     ports:
       - "127.0.0.1:3001:3001"
     stop_grace_period: 30s
@@ -82,6 +85,8 @@ services:
       NODE_ENV: production
       SWAGGER_ENABLED: "false"
       PORT: 3002
+      AUTH_CORE_URL: ${PUBLIC_APP_URL:?PUBLIC_APP_URL is required}
+      AUTH_INTERNAL_SECRET: ${AUTH_INTERNAL_SECRET:?AUTH_INTERNAL_SECRET is required}
       FRONTEND_URL: ${PUBLIC_APP_URL:?PUBLIC_APP_URL is required}
       TRUST_PROXY: ${TRUST_PROXY:-}
       DATABASE_URL: mongodb://mongo:27017/${MONGO_DB:-synapse}?replicaSet=rs0
@@ -122,3 +127,4 @@ services:
 
 volumes:
   mongo_dist_data:
+  auth_dist_data:

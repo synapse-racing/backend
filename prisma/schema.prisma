@@ -7,6 +7,7 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
+// Legacy source for the one-time SQLite import. Runtime auth uses SQLite.
 model User {
   id           String           @id @default(uuid()) @map("_id")
   email        String           @unique
@@ -16,9 +17,15 @@ model User {
   createdAt    DateTime         @default(now())
   updatedAt    DateTime         @updatedAt
   sessions     RefreshSession[]
-  trainingRuns TrainingRun[]
 
   @@map("users")
+}
+
+model VehicleProfile {
+  id         String @id @map("_id")
+  appearance Json
+
+  @@map("vehicle_profiles")
 }
 
 enum TrainingStatus {
@@ -41,7 +48,6 @@ model TrainingRun {
   updatedAt         DateTime             @updatedAt
   startedAt         DateTime?
   finishedAt        DateTime?
-  user              User                 @relation(fields: [userId], references: [id], onDelete: NoAction, onUpdate: NoAction)
   checkpoints       TrainingCheckpoint[]
   metrics           GenerationMetric[]
 

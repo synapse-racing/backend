@@ -45,7 +45,10 @@ cp .env.example .env
 | `SWAGGER_ENABLED` | `true` or `false`; defaults to enabled outside production |
 | `PORT` | HTTP port (default `3000`) |
 | `FRONTEND_URL` | Allowed CORS origin |
-| `DATABASE_URL` | MongoDB connection string (must include replica set) |
+| `DATABASE_URL` | MongoDB replica set for training and vehicle profiles |
+| `AUTH_SQLITE_PATH` | SQLite file for accounts and sessions. Defaults to `data/auth.sqlite` in development. Set a persistent path in production. |
+| `AUTH_CORE_URL` | Core API origin, required only on the standalone multiplayer server |
+| `AUTH_INTERNAL_SECRET` | Matching service secret on core and multiplayer, at least 32 characters and distinct from the JWT secrets |
 | `JWT_ACCESS_SECRET` | At least 32 characters |
 | `JWT_REFRESH_SECRET` | At least 32 characters, different from the access secret |
 | `JWT_ACCESS_TTL_SECONDS` | Access token lifetime in seconds (default `900`) |
@@ -67,14 +70,13 @@ Push the schema and create indexes on a fresh database:
 pnpm db:push
 ```
 
-> Synapse uses **MongoDB** as its database. Prisma Migrate is not used — schema changes are applied with `db push`. The `DATABASE_URL` must point to a MongoDB replica set; standalone instances do not support multi-document transactions.
+**MongoDB** stores vehicle profiles and training history. Prisma synchronizes collections and indexes with `db push`. **SQLite** stores accounts and active sessions. The core API creates and upgrades the SQLite file at startup. See [deployment and migration](DEPLOYMENT.md#traspaso-de-autenticación-de-mongodb-a-sqlite).
 
 ### Collections
 
 | Collection | Description |
 |---|---|
-| `users` | Accounts with hashed passwords and vehicle appearance |
-| `refresh_sessions` | Active refresh tokens (stored as Argon2id hashes) |
+| `vehicle_profiles` | Saved appearance keyed by the account ID |
 | `training_runs` | NEAT run metadata, best genome, and NEAT config |
 | `training_checkpoints` | Full population snapshots per generation |
 | `generation_metrics` | Per-generation fitness, average, species count, duration |
@@ -92,7 +94,7 @@ Each app can also run standalone:
 
 ```bash
 pnpm dev:core-api   # REST service (auth, users, garage, training) on :3001
-pnpm dev:multiplayer # Socket.IO race service on :3002
+pnpm dev:multiplayer # Socket.IO on :3002. Set AUTH_CORE_URL and the shared service secret first.
 ```
 
 | Endpoint | URL |
@@ -115,7 +117,12 @@ pnpm dev:multiplayer # Socket.IO race service on :3002
 | `POST` | `/api/auth/logout` | Revoke the current session |
 | `GET` | `/api/auth/me` | Get the authenticated user's profile |
 
-Access tokens are sent as `Bearer` JWT. Refresh tokens are rotated on each use, stored in an `HttpOnly` cookie, and persisted as Argon2id hashes. Multiple concurrent sessions per account are supported; logout only revokes the current session.
+Access tokens are sent as `Bearer` JWT. Refresh tokens are rotated on each use, stored in an `HttpOnly` cookie, and persisted as Argon2id hashes. Multiple concurrent sessions per account are supported. Logout removes the current session row from SQLite and notifies the race gateway.
+
+### Demo of both databases
+
+- SQLite. Using one test account and the same cookie jar, call `POST /api/auth/login`, `GET /api/auth/me`, `POST /api/auth/refresh` and `POST /api/auth/logout`. Query `SELECT id, userId, expiresAt FROM sessions;` before and after. The old access token returns HTTP 401 when the deleted session is used again.
+- MongoDB. Create a training run with `POST /api/training-runs`, read it by ID, change its status with `PATCH /api/training-runs/:id/status` and delete it with `DELETE /api/training-runs/:id`. Query `training_runs` by that ID before and after.
 
 ### Garage
 
@@ -207,7 +214,7 @@ Splitting the backend into `core-api` and `multiplayer` requires a Redis instanc
 | `pnpm db:push` | Push schema to the database and create indexes |
 | `pnpm db:studio` | Open Prisma Studio |
 
-> E2E tests use `mongodb-memory-server` and never touch the database configured in `.env`. The first run downloads the official MongoDB binary automatically.
+> E2E tests use `mongodb-memory-server` and a temporary SQLite file. The runner sets its own database paths. The first run downloads the official MongoDB binary automatically.
 
 ## Docker
 
@@ -238,4 +245,4 @@ See [DEPLOYMENT.md](./DEPLOYMENT.md) for full instructions on TLS termination, P
 
 ## Repository guidance
 
-See [AGENTS.md](AGENTS.md) for architecture, data protection, gameplay contracts and contributor rules. Former SQLite migrations are preserved in [docs/archive](docs/archive/README.md) and are not part of the active MongoDB schema.
+See [AGENTS.md](AGENTS.md) for architecture, data protection, gameplay contracts and contributor rules. Historical full-SQLite migrations are preserved in [docs/archive](docs/archive/README.md). The active auth-only schema is versioned in `libs/database/src/auth-storage.ts`.

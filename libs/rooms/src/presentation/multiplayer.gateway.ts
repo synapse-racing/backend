@@ -123,6 +123,8 @@ export class MultiplayerGateway
   @WebSocketServer()
   server!: Server;
 
+  private pendingConnections = 0;
+  private readonly revokedDuringConnection = new Set<string>();
   private timer?: ReturnType<typeof setInterval>;
   private unsubscribeLogout?: () => void;
 
@@ -138,6 +140,8 @@ export class MultiplayerGateway
     this.unsubscribeLogout = synapseBus.subscribe(
       BUS_EVENTS.sessionLogout,
       (payload: SessionLogoutEvent) => {
+        if (this.pendingConnections > 0)
+          this.revokedDuringConnection.add(payload.sessionId);
         this.server
           .in(this.sessionRoom(payload.sessionId))
           .disconnectSockets(true);
@@ -151,6 +155,7 @@ export class MultiplayerGateway
   }
 
   async handleConnection(client: MultiplayerSocket): Promise<void> {
+    this.pendingConnections++;
     try {
       const auth = client.handshake.auth as Record<string, unknown>;
       const token = auth.token;
@@ -160,6 +165,9 @@ export class MultiplayerGateway
         await this.authService.authenticateAccessToken(token);
       if (!client.connected) return;
       await client.join(this.sessionRoom(sessionId));
+      if (!client.connected) return;
+      if (this.revokedDuringConnection.has(sessionId))
+        throw new Error('Session revoked');
       client.data.user = user;
       client.emit('connection:ready', { userId: user.id });
     } catch {
@@ -168,6 +176,8 @@ export class MultiplayerGateway
         message: 'Authentication required',
       });
       client.disconnect(true);
+    } finally {
+      if (--this.pendingConnections === 0) this.revokedDuringConnection.clear();
     }
   }
 
