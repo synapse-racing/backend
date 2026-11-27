@@ -62,6 +62,7 @@ NODE_ENV=development pnpm install --frozen-lockfile --prod=false
 
 echo "Generating Prisma client..."
 node node_modules/prisma/build/index.js generate --schema prisma/schema.prisma
+node prisma/sync-generated-client.cjs
 
 echo "Building @synapse/${SYNAPSE_APP} and its workspace libraries..."
 pnpm --filter "@synapse/${SYNAPSE_APP}..." run build
