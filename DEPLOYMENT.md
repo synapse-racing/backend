@@ -116,3 +116,30 @@ Descarga la rama `migration/mongodb`, no `main`. Extrae el ZIP y sube el conteni
 No mezcles `apps/` o `libs/` de una version con `prisma/` de otra. El schema activo debe indicar `provider = "mongodb"`. No subas `node_modules`, `dist` ni archivos `.tsbuildinfo` del equipo local; se generan en el servidor. Conserva tu `.env` privado.
 
 Un error de compilacion que menciona `synapse-backend-main/src/...`, combinado con `$runCommandRaw` inexistente o `bestGenome: null` incompatible, indica que se estan mezclando fuentes y un cliente Prisma relacional. La compilacion ahora incluye solo el directorio raiz `src/`, y el arranque comprueba el schema antes de instalar o generar Prisma. Esto detecta una subida incompleta; no reemplaza los archivos del despliegue automaticamente.
+
+## Despliegue gratuito (Vercel + Render + MongoDB Atlas)
+
+Para mostrar el proyecto sin costo (por ejemplo, en un CV), la arquitectura de 4 servidores de Pterodactyl se simplifica a 2 servicios gratuitos y 1 base gratuita, ejecutando el monolito `apps/api` (incluye REST y Socket.IO en el mismo proceso, por lo que no hace falta Redis ni los secretos de comunicación interna):
+
+1. **MongoDB Atlas M0 (gratis, replica set incluido)**
+   - Crea un clúster M0 Free y un usuario de base de datos.
+   - En *Network Access*, permite `0.0.0.0/0` para que Render Free pueda conectarse.
+   - Copia la URI `mongodb+srv://...` e incluye el nombre de la base explícitamente (por ejemplo `/synapse`), ya que `validateEnvironment` lo exige.
+
+2. **Backend en Render Free (`render.yaml`)**
+   - Conecta el repositorio `synapse-backend` en Render como *Blueprint* (detecta `render.yaml` automáticamente) o como *Web Service* con Docker usando `./Dockerfile`.
+   - `render.yaml` despliega el monolito `apps/api`, genera `JWT_ACCESS_SECRET` y `JWT_REFRESH_SECRET`, configura `AUTH_SQLITE_PATH=/app/data/auth.sqlite`, `TRUST_PROXY` para rangos privados de proxy y el healthcheck en `/api/health/ready`.
+   - Completa manualmente `DATABASE_URL` (URI de Atlas) y `FRONTEND_URL` (origen HTTPS exacto de Vercel, sin barra final).
+   - No configures `REDIS_URL`, `AUTH_INTERNAL_SECRET` ni `AUTH_CORE_URL`.
+
+3. **Frontend en Vercel Hobby (`synapse-frontend/vercel.json`)**
+   - Importa el repositorio `synapse-frontend` en Vercel.
+   - En `vercel.json`, reemplaza `REPLACE-WITH-YOUR-BACKEND.onrender.com` por el dominio real de tu servicio en Render.
+   - Configura las variables de entorno en Vercel:
+     - `VITE_API_URL=/api` (pasa por el rewrite de Vercel para que la cookie `HttpOnly` con `SameSite=Lax` sea same-origin).
+     - `VITE_WS_URL=https://<tu-servicio>.onrender.com` (Vercel no hace proxy de WebSockets; Socket.IO se conecta directo a Render usando el token JWT).
+   - Tras obtener la URL final de Vercel, asegúrate de que coincida con `FRONTEND_URL` en Render.
+
+4. **Limitaciones del plan gratuito**
+   - **Arranque en frío:** Render Free suspende el servicio tras ~15 minutos sin tráfico; la primera petición puede tardar entre 30 y 50 segundos en despertar.
+   - **Disco efímero en Render Free:** El archivo `/app/data/auth.sqlite` se reinicia cuando el servicio se suspende o se redespliega, por lo que las cuentas y sesiones locales se pierden. El modo invitado (guardado en IndexedDB del navegador) siempre funciona, y los datos de entrenamiento/garaje viven en MongoDB Atlas. Si necesitas cuentas persistentes y disponibilidad 24/7 sin pagar, puedes usar un disco persistente en Render o un VPS gratuito (por ejemplo, Oracle Cloud Always Free) con `compose.prod.yaml`.

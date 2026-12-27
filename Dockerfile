@@ -22,6 +22,7 @@ COPY libs ./libs
 RUN pnpm install --frozen-lockfile
 
 FROM dependencies AS build
+ARG APP=api
 
 COPY . .
 # Copy the prisma CLI and generated client into the service bundle. The
@@ -33,6 +34,7 @@ RUN pnpm prisma:generate && pnpm build \
   && cp -a node_modules/.pnpm/@prisma+client@*/node_modules/.prisma/client /out/node_modules/.prisma/client
 
 FROM node:24-alpine AS runtime
+ARG APP=api
 
 RUN apk add --no-cache dumb-init
 WORKDIR /app

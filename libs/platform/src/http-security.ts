@@ -22,8 +22,11 @@ export function isSecureWebSocketRequest(request: IncomingMessage): boolean {
     proxyList = nextList;
     proxySource = source;
   }
-  const address = request.socket.remoteAddress;
-  if (!address) return false;
+  const rawAddress = request.socket.remoteAddress;
+  if (!rawAddress) return false;
+  const address = rawAddress.startsWith('::ffff:')
+    ? rawAddress.slice(7)
+    : rawAddress;
   const family = isIP(address);
   return (
     family !== 0 && proxyList.check(address, family === 4 ? 'ipv4' : 'ipv6')

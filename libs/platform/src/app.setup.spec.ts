@@ -3,8 +3,9 @@ import { ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
 import { NestExpressApplication } from '@nestjs/platform-express';
 import request from 'supertest';
+import type { IncomingMessage } from 'node:http';
 import { configureApp } from './app.setup';
-import { httpLoggerOptions } from './http-security';
+import { httpLoggerOptions, isSecureWebSocketRequest } from './http-security';
 
 @Controller('probe')
 class ProbeController {
@@ -143,4 +144,40 @@ describe('HTTP security', () => {
       }
     },
   );
+});
+
+describe('WebSocket proxy security', () => {
+  function mockUpgradeRequest(
+    remoteAddress: string,
+    forwardedProto?: string,
+  ): IncomingMessage {
+    return {
+      headers: forwardedProto ? { 'x-forwarded-proto': forwardedProto } : {},
+      socket: { remoteAddress },
+    } as unknown as IncomingMessage;
+  }
+
+  it('accepts forwarded HTTPS from CIDR-matched IPv4 and IPv4-mapped IPv6 proxies, and rejects untrusted peers', () => {
+    const previousTrustProxy = process.env.TRUST_PROXY;
+    process.env.TRUST_PROXY = '10.0.0.0/8';
+    try {
+      expect(
+        isSecureWebSocketRequest(mockUpgradeRequest('10.1.2.3', 'https')),
+      ).toBe(true);
+      expect(
+        isSecureWebSocketRequest(
+          mockUpgradeRequest('::ffff:10.0.0.5', 'https'),
+        ),
+      ).toBe(true);
+      expect(
+        isSecureWebSocketRequest(mockUpgradeRequest('192.0.2.10', 'https')),
+      ).toBe(false);
+    } finally {
+      if (previousTrustProxy === undefined) {
+        delete process.env.TRUST_PROXY;
+      } else {
+        process.env.TRUST_PROXY = previousTrustProxy;
+      }
+    }
+  });
 });
