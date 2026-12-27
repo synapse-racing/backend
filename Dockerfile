@@ -30,8 +30,14 @@ COPY . .
 # pnpm deploy re-installs from the registry without it.
 RUN pnpm prisma:generate && pnpm build \
   && pnpm --filter "@synapse/${APP}" deploy --legacy /out \
+  && src="$(find node_modules/.pnpm -maxdepth 4 -path '*/@prisma+client@*/node_modules/.prisma/client' -type d | head -n 1)" \
+  && test -n "$src" \
   && mkdir -p /out/node_modules/.prisma \
-  && cp -a node_modules/.pnpm/@prisma+client@*/node_modules/.prisma/client /out/node_modules/.prisma/client
+  && cp -a "$src" /out/node_modules/.prisma/client \
+  && for dir in /out/node_modules/.pnpm/@prisma+client@*/node_modules; do \
+       rm -rf "$dir/.prisma/client" && mkdir -p "$dir/.prisma" && cp -a "$src" "$dir/.prisma/client"; \
+     done \
+  && node -e "const { createRequire } = require('node:module'); const r = createRequire('/out/node_modules/@synapse/database/package.json'); const c = r('@prisma/client'); if (!c.TrainingStatus) process.exit(1);"
 
 FROM node:24-alpine AS runtime
 ARG APP=api
